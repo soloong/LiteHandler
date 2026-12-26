@@ -1,0 +1,51 @@
+--- original/InternalHandler.java
++++ migrated/InternalHandler.java
+@@ -1,4 +1,8 @@
+-package android.os;
++package io.github.soloong.litehandler;
++
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Message;
+ 
+ 
+ import android.annotation.SuppressLint;
+--- original/LightHandler.java
++++ migrated/LightHandler.java
+@@ -1,4 +1,11 @@
+-package android.os;
++package io.github.soloong.litehandler;
++
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.Message;
++import android.os.MessageQueue;
++import android.os.SystemClock;
+ 
+ import java.lang.reflect.Field;
+ import java.lang.reflect.Method;
+--- original/LightLooper.java
++++ migrated/LightLooper.java
+@@ -1,4 +1,4 @@
+-package android.os;
++package io.github.soloong.litehandler;
+ 
+ public abstract class LightLooper {
+     public abstract LightLooper getLooper();
+--- original/ShareHandlerThread.java
++++ migrated/ShareHandlerThread.java
+@@ -1,4 +1,12 @@
+-package android.os;
++package io.github.soloong.litehandler;
++
++import android.os.Build;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.Message;
++import android.os.Process;
++import android.os.SystemClock;
+ 
+ import android.text.TextUtils;
+ 
