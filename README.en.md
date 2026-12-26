@@ -1,20 +1,19 @@
 # LiteHandler
 
-**Shared scheduling. Independent workers. Fewer native message queues.**
+**Replace business HandlerThreads with ShareHandlerThread to reduce MessageQueue creation and FD allocations.**
 
-A lightweight Android message-dispatch library. Multiple business workers share one real `HandlerThread` for timed message scheduling and forwarding, while tasks execute serially on their respective worker threads. This reduces the need for a native `Looper` / `MessageQueue` per worker.
+LiteHandler is an Android HandlerThread replacement for business message processing. Replace multiple `HandlerThread` instances with `ShareHandlerThread` so they share one system message queue while retaining independent execution threads, reducing FD pressure caused by many MessageQueues.
 
 [中文](README.md) | English
 
 [GitHub](https://github.com/soloong/LiteHandler) · [Design article, Chinese](https://juejin.cn/post/7313242069099462706) · [MIT](LICENSE)
-
-> This is an extracted AAR version of the existing implementation. The four core classes have only package/import changes: no additional reflection and no rewritten method bodies. AAR and consumer builds have been verified; device behavior, concurrency stress, and cross-version compatibility have not been validated yet.
 
 ## Contents
 
 - [Motivation](#motivation)
 - [How it works](#how-it-works)
 - [Features and use cases](#features-and-use-cases)
+- [Migrating from HandlerThread](#migrating-from-handlerthread)
 - [Quick start](#quick-start)
 - [API overview](#api-overview)
 - [Differences from HandlerThread](#differences-from-handlerthread)
@@ -26,16 +25,29 @@ A lightweight Android message-dispatch library. Multiple business workers share 
 
 ## Motivation
 
-The project accompanies [Android HandlerThread FD optimization](https://juejin.cn/post/7313242069099462706). The article explores sharing message scheduling to reduce the resources used when multiple `HandlerThread` instances each create a native message queue.
+**LiteHandler addresses a specific problem: creating many business HandlerThreads also creates many MessageQueues, increasing related file-descriptor allocations.**
 
-Android's native message queue and event-waiting implementation use file descriptors. Exact counts and implementation details vary by Android version; a measurement from one device is not a universal constant.
+A system `HandlerThread` prepares its own `Looper` and native `MessageQueue`. The native queue's event-waiting and wake-up mechanisms use file descriptors. When business modules create separate HandlerThreads, this resource usage grows with the number of queues.
 
-LiteHandler separates two responsibilities:
+Replace those business HandlerThreads with `ShareHandlerThread`:
 
-1. **When to run and where to forward:** handled by a shared real `HandlerThread`.
-2. **Executing business work:** handled by the ordinary Java thread owned by each `ShareHandlerThread`.
+1. Each instance retains an independent ordinary Java worker thread for serial business execution.
+2. All instances share one real `HandlerThread`, including its `Looper` and `MessageQueue`.
+3. Due messages are forwarded to the destination worker's Java queue for execution.
 
-The target is **MessageQueue-related FD overhead**. This is not a general-purpose thread pool. It does not merge all business threads, eliminate other FD sources, or guarantee prevention of OOM.
+**N business HandlerThreads originally require N native MessageQueues. After replacement, they share one native MessageQueue, reducing duplicate allocations of the associated FDs.**
+
+| Resources for the N replaced business workers | HandlerThread approach | ShareHandlerThread approach |
+| --- | --- | --- |
+| Native Looper / MessageQueue | N sets, one for each HandlerThread | One set owned by the shared scheduling thread |
+| Business execution threads | N HandlerThreads | N ordinary Java Threads |
+| Additional scheduler thread | None | One shared HandlerThread |
+| Business execution queues | Separate system MessageQueues | Separate Java queues |
+| MessageQueue-related FDs | Allocated by each native queue | Concentrated in the shared native queue |
+
+For example, replacing ten business HandlerThreads with ten ShareHandlerThreads reduces this part of native message-queue creation from ten sets to one, avoiding the other nine queues and their associated queue FDs. The table counts only resources introduced by the replaced business workers, excluding the main thread and unrelated library queues. Exact FD counts per queue depend on the Android implementation.
+
+See the design article: [Android HandlerThread FD optimization](https://juejin.cn/post/7313242069099462706).
 
 ## How it works
 
@@ -61,20 +73,56 @@ Current implementation:
 
 One consumer thread processes a worker's tasks. Different workers execute on different threads, but still share the upstream scheduling path. Keep expensive business work off that shared scheduler.
 
-With N started workers, the library's structure is **one shared scheduling thread plus N worker threads**, not N threads reduced to one. Workers use Java queues rather than creating a dedicated native `MessageQueue` per worker. This describes the code structure, not a measured guarantee for whole-process thread or FD counts.
+The resource saving comes from **sharing the native MessageQueue**: each worker has a Java execution queue without its own native Looper / MessageQueue. Business work still executes on separate threads while fewer native queues and associated FDs are created.
 
 ## Features and use cases
 
-- **Shared scheduling resources:** reduce repeated native Looper / MessageQueue creation.
+- **Fewer MessageQueues and FDs:** replace business HandlerThreads with ShareHandlerThread and share the native message queue.
 - **Independent execution:** each worker has its own thread and Java execution queue.
 - **Handler-like API:** messages, delays, Runnables, queries, and removals.
 - **Direct AAR integration:** ordinary package names and no external runtime library dependencies.
 - **Reviewable extraction:** original hashes, reflection lookup counts, and a package-migration diff.
 - **Consumer sample:** depends on the actual AAR file and includes an R8-enabled build variant.
 
-Consider evaluating it when an application already has many business `HandlerThread` instances, must preserve separate serial workers, and wants to reduce message-queue-related resource overhead.
+Use it for applications with multiple business `HandlerThread` instances that need independent serial execution, particularly when many native message queues are putting pressure on the FD budget.
 
 If all work can run on one thread, a shared system `HandlerThread` may be simpler. Evaluate executors or coroutines when flexible parallelism, cancellation, or structured lifecycle management is the primary need.
+
+## Migrating from HandlerThread
+
+A business component may currently create a thread and handler like this:
+
+```java
+import android.os.Handler;
+import android.os.HandlerThread;
+
+HandlerThread worker = new HandlerThread("business-worker");
+worker.start();
+Handler handler = new Handler(worker.getLooper(), message -> {
+    // Process business messages serially.
+    return true;
+});
+handler.sendEmptyMessage(100);
+```
+
+Replace them with `ShareHandlerThread` and `LightHandler`:
+
+```java
+import io.github.soloong.litehandler.LightHandler;
+import io.github.soloong.litehandler.ShareHandlerThread;
+
+ShareHandlerThread worker = new ShareHandlerThread("business-worker");
+worker.start();
+LightHandler handler = worker.createHandler(message -> {
+    // Still executes serially on this worker's independent thread.
+    return true;
+});
+handler.sendEmptyMessage(100);
+```
+
+The message-sending and business-handling style stays familiar. Timing moves to the shared MessageQueue, while execution stays on the independent worker. Examples below cover `post()`, delayed messages, and removal.
+
+`LightHandler` and `LightLooper` are library types. Framework or third-party APIs that require a system `Handler` / `Looper` still need those types. The replacement targets message threads managed by your own business components. See [Differences from HandlerThread](#differences-from-handlerthread) for semantic details.
 
 ## Quick start
 
@@ -241,7 +289,7 @@ The sample displays message, immediate Runnable, delayed Runnable, and removal o
 
 Completed: AAR build, direct-AAR Debug consumer build, R8 Release consumer build, new-package checks in the AAR and Debug APK, and verification that only package/import lines differ from the extracted four classes with no additional reflection lookups.
 
-Not completed: device execution, before/after FD measurements, throughput/latency benchmarks, concurrency stress, leak checks, and cross-version runtime compatibility. No fixed FD saving or performance-improvement percentage is claimed.
+The N-to-one native MessageQueue structure can be verified directly in the code. Runtime acceptance work includes before/after device FD measurements, throughput/latency, concurrency stress, leak checks, and system compatibility. Measure exact FD savings on the target Android implementation.
 
 Existing implementation issues still need work:
 

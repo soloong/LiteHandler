@@ -1,20 +1,19 @@
 # LiteHandler
 
-**共享调度，独立执行，减少原生消息队列。**
+**用 ShareHandlerThread 替代业务 HandlerThread，减少 MessageQueue 创建与 FD 申请。**
 
-面向 Android 的轻量消息调度库：多个业务执行线程共用一个真实的 `HandlerThread` 处理消息定时与分发，业务任务在各自的工作线程串行执行，减少为每个工作线程创建原生 `Looper` / `MessageQueue` 的需要。
+LiteHandler 是面向 Android 的 HandlerThread 替代方案。将业务中的多个 `HandlerThread` 换成 `ShareHandlerThread`，让它们共享一套系统消息队列，同时保留各自独立的执行线程，降低大量 MessageQueue 带来的 FD 压力。
 
 中文 | [English](README.en.md)
 
 [GitHub](https://github.com/soloong/LiteHandler) · [原理文章](https://juejin.cn/post/7313242069099462706) · [MIT](LICENSE)
-
-> 当前版本是原实现的独立 AAR 提取版：四个核心类仅迁移包名并补齐 import，没有增加反射，也没有改写原方法实现。已验证 AAR 和消费者应用的构建，尚未完成真机行为、并发压力及 Android 全版本兼容验收。
 
 ## 目录
 
 - [设计背景](#设计背景)
 - [工作原理](#工作原理)
 - [特点与适用场景](#特点与适用场景)
+- [从 HandlerThread 迁移](#从-handlerthread-迁移)
 - [快速接入](#快速接入)
 - [常用 API](#常用-api)
 - [与 HandlerThread 的区别](#与-handlerthread-的区别)
@@ -26,16 +25,29 @@
 
 ## 设计背景
 
-项目对应文章：[《Android HandlerThread FD 裁剪优化》](https://juejin.cn/post/7313242069099462706)。文章讨论通过共享消息调度机制，减少多个 `HandlerThread` 各自创建原生消息队列带来的资源开销。
+**LiteHandler 要解决的是：业务中创建过多 HandlerThread，也随之创建了过多 MessageQueue，增加了相关 FD 的申请。**
 
-Android 的原生消息队列与事件等待机制会使用 FD。具体数量和实现随系统版本变化，不能将某个设备的 FD 数量作为所有设备的固定值。
+系统 `HandlerThread` 启动后会准备自己的 `Looper`，并创建对应的原生 `MessageQueue`。原生消息队列的事件等待与唤醒机制需要使用 FD。业务模块各自创建 HandlerThread 时，这部分资源也会随队列数量一起增长。
 
-LiteHandler 的做法是把两个职责分开：
+LiteHandler 使用 `ShareHandlerThread` 替代这些业务 HandlerThread：
 
-1. **何时执行、发给谁**：由共享的真实 `HandlerThread` 处理。
-2. **执行实际业务任务**：由各个 `ShareHandlerThread` 持有的普通 Java 工作线程处理。
+1. 每个 `ShareHandlerThread` 仍有独立的普通 Java 工作线程，保留业务任务串行执行的方式。
+2. 所有实例共用一个真实 `HandlerThread`，共享它的 `Looper` 和 `MessageQueue`。
+3. 消息到期后，再转入目标工作线程的 Java 队列执行。
 
-本项目针对的是 **MessageQueue 相关 FD 开销**。它不是通用线程池，不会合并所有业务执行线程，也不能消除其他来源的 FD 或保证避免 OOM。
+**这样，N 个业务 HandlerThread 原本需要的 N 套原生 MessageQueue，替换后只保留1套共享 MessageQueue，从而减少这一部分 FD 的重复申请。**
+
+| 被替换的 N 个业务线程对应的资源 | HandlerThread 方案 | ShareHandlerThread 方案 |
+| --- | --- | --- |
+| 原生 Looper / MessageQueue | N套，每个 HandlerThread 各1套 | 1套，由共享调度线程持有 |
+| 业务执行线程 | N个 HandlerThread | N个普通 Java Thread |
+| 额外调度线程 | 无 | 1个共享 HandlerThread |
+| 业务执行队列 | 各自的系统 MessageQueue | 各自的 Java 队列 |
+| MessageQueue 相关 FD | 每个原生队列分别申请 | 集中到共享的原生队列 |
+
+例如，10个业务 HandlerThread 替换为10个 ShareHandlerThread 后，这部分原生消息队列从10套减少为1套，避免再创建其余9套队列及对应的队列 FD。表中只统计被替换业务引入的资源，不包含主线程和其他库的队列；每套队列使用的具体 FD 数量取决于 Android 系统实现。
+
+设计原理见[《Android HandlerThread FD 裁剪优化》](https://juejin.cn/post/7313242069099462706)。
 
 ## 工作原理
 
@@ -61,20 +73,56 @@ flowchart TD
 
 每个 worker 内的任务通过同一个消费线程处理；不同 worker 使用不同执行线程，业务执行路径相互分开。但它们仍共享上游调度路径，不应在共享调度线程中执行耗时业务。
 
-若创建 N 个已启动 worker，本库自身的结构是 **1 个共享调度线程 + N 个工作线程**，而不是把 N 个线程压成1个。worker 使用 Java 队列，不为每个 worker 再创建本库专用的原生 `MessageQueue`。这里描述的是源码结构，不是整进程线程数或 FD 数量的实测承诺。
+资源优化来自 **共享原生 MessageQueue**：各业务线程的 Java 执行队列不再各自配备一套原生 Looper / MessageQueue。业务仍可在不同线程执行，同时减少原生队列及相关 FD 的创建。
 
 ## 特点与适用场景
 
-- **共享调度资源**：减少重复建立原生 Looper / MessageQueue 的需要。
+- **减少 MessageQueue 和 FD**：用 ShareHandlerThread 替代业务 HandlerThread，共享原生消息队列。
 - **独立业务执行**：每个 worker 有自己的线程和 Java 执行队列。
 - **接近 Handler 的调用习惯**：提供发送消息、延时、Runnable、查询和取消等接口。
 - **直接 AAR 接入**：普通包名，无外部运行时库依赖。
 - **迁移差异可审阅**：提供原文件哈希、反射查找调用数量和源码差异。
 - **附带示例应用**：消费者直接依赖实际 AAR 文件，包含启用 R8 的构建配置。
 
-适合评估的场景是：应用中已有较多业务 `HandlerThread`，需要保留各自串行执行的方式，并希望降低消息队列相关资源开销。
+适用于应用中存在多个业务 `HandlerThread`、需要保留各自独立且串行执行的场景，尤其适合因原生消息队列过多而面临 FD 压力的项目。
 
 若只需要多个任务在同一线程执行，共用系统 `HandlerThread` 可能更简单；若需要灵活的并行度、取消或结构化生命周期，也应评估线程池、协程等方案。
+
+## 从 HandlerThread 迁移
+
+业务内部原来这样创建线程与 Handler：
+
+```java
+import android.os.Handler;
+import android.os.HandlerThread;
+
+HandlerThread worker = new HandlerThread("business-worker");
+worker.start();
+Handler handler = new Handler(worker.getLooper(), message -> {
+    // 串行处理业务消息。
+    return true;
+});
+handler.sendEmptyMessage(100);
+```
+
+替换为 `ShareHandlerThread` 和 `LightHandler`：
+
+```java
+import io.github.soloong.litehandler.LightHandler;
+import io.github.soloong.litehandler.ShareHandlerThread;
+
+ShareHandlerThread worker = new ShareHandlerThread("business-worker");
+worker.start();
+LightHandler handler = worker.createHandler(message -> {
+    // 仍在该 worker 的独立工作线程串行执行。
+    return true;
+});
+handler.sendEmptyMessage(100);
+```
+
+迁移时，业务消息的发送与处理方式接近原来；变化在于消息定时由共享 MessageQueue 完成，业务执行由独立工作线程完成。`post()`、延时发送和移除消息等接口见下方示例。
+
+`LightHandler` 和 `LightLooper` 是库内类型。对于必须接收系统 `Handler` / `Looper` 的第三方或框架接口，仍需保留系统类型；适用的替换对象是业务自身管理的消息线程。具体语义差异见[与 HandlerThread 的区别](#与-handlerthread-的区别)。
 
 ## 快速接入
 
@@ -241,7 +289,7 @@ adb shell am start -n io.github.soloong.litehandler.sample/.MainActivity
 
 已完成：AAR 构建、直接消费 AAR 的 Debug 构建、R8 Release 构建；核对 AAR 和 Debug APK 中的新包名类；确认四个核心类除 package / import 外与提取源码一致，反射查找调用数量没有增加。
 
-尚未完成：真机运行、FD 前后对比、吞吐与时延测量、并发压力、泄漏与全版本系统兼容测试。项目不提供固定 FD 节省数量或性能提升比例。
+原生 MessageQueue 从 N 套共享为1套的结构可直接从源码核对。下一步运行验收包括：真机 FD 前后对比、吞吐与时延、并发压力、泄漏与系统兼容性测试；具体 FD 减少数量以目标系统上的测量为准。
 
 现有实现还需要逐项整理：
 
