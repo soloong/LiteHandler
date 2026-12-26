@@ -4,6 +4,10 @@
 
 LiteHandler 是面向 Android 的 HandlerThread 替代方案。将业务中的多个 `HandlerThread` 换成 `ShareHandlerThread`，让它们共享一套系统消息队列，同时保留各自独立的执行线程，降低大量 MessageQueue 带来的 FD 压力。
 
+**Android 4.2 / API 17 起** · [下载 AAR 和示例 APK](https://github.com/soloong/LiteHandler/releases/latest)
+
+适合 Android TV、盒子和长期运行的应用。排查到 FD 压力与多个业务 HandlerThread 有关时，可以从一个模块开始迁移，逐步复用共享调度队列。
+
 中文 | [English](README.en.md)
 
 [GitHub](https://github.com/soloong/LiteHandler) · [原理文章](https://juejin.cn/post/7313242069099462706) · [MIT](LICENSE)
@@ -128,6 +132,8 @@ handler.sendEmptyMessage(100);
 
 ### 1. 获取源码与 AAR
 
+可在 Release 下载 AAR，或执行以下命令自行构建。
+
 ```sh
 git clone https://github.com/soloong/LiteHandler.git
 cd LiteHandler
@@ -249,7 +255,7 @@ worker.quitSafely();
 
 ## 构建与运行
 
-已验证环境：JDK 11、Gradle 6.8.3、AGP 4.1.2、Android SDK 29，Java 8 语言级别，minSdk 21。使用既有构建版本是为了先验证独立迁移，不代表最新工具链推荐。
+已验证环境：JDK 11、Gradle 6.8.3、AGP 4.1.2、Android SDK 29，Java 8 语言级别，minSdk 17。使用既有构建版本是为了先验证独立迁移，不代表最新工具链推荐。
 
 配置 `ANDROID_HOME` 或本机 `local.properties` 中的 `sdk.dir`；安装 SDK Platform 29。Android Studio 中请设置兼容的 Gradle JDK，新版 Studio 对旧 AGP 的支持以实际提示为准。首次运行 Wrapper 及解析构建依赖需要联网。
 
@@ -287,7 +293,7 @@ adb shell am start -n io.github.soloong.litehandler.sample/.MainActivity
 
 ## 验证记录与当前边界
 
-已完成：AAR 构建、直接消费 AAR 的 Debug 构建、R8 Release 构建；核对 AAR 和 Debug APK 中的新包名类；确认四个核心类除 package / import 外与提取源码一致，反射查找调用数量没有增加。
+已完成：AAR 构建、直接消费 AAR 的 Debug 构建、R8 Release 构建；核对 AAR 和 Debug APK 中的新包名类；确认提取过程没有增加反射查找。
 
 原生 MessageQueue 从 N 套共享为1套的结构可直接从源码核对。下一步运行验收包括：真机 FD 前后对比、吞吐与时延、并发压力、泄漏与系统兼容性测试；具体 FD 减少数量以目标系统上的测量为准。
 

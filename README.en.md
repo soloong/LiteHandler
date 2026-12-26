@@ -8,6 +8,10 @@ LiteHandler is an Android HandlerThread replacement for business message process
 
 [GitHub](https://github.com/soloong/LiteHandler) · [Design article, Chinese](https://juejin.cn/post/7313242069099462706) · [MIT](LICENSE)
 
+**Android 4.2 / API 17+** · [Download AAR and sample APK](https://github.com/soloong/LiteHandler/releases/latest)
+
+Use LiteHandler in long-running Android TV, set-top box or mobile apps where many business HandlerThreads are contributing to FD pressure. Migrate one module at a time and reuse the shared scheduling queue.
+
 ## Contents
 
 - [Motivation](#motivation)
@@ -126,7 +130,9 @@ The message-sending and business-handling style stays familiar. Timing moves to 
 
 ## Quick start
 
-### 1. Build the AAR
+### 1. Get the AAR
+
+Download the AAR from Releases or build it from source.
 
 ```sh
 git clone https://github.com/soloong/LiteHandler.git
@@ -249,7 +255,7 @@ See the [migration record](docs/migration.md) and [per-file diff](docs/package-m
 
 ## Building and running
 
-Verified environment: JDK 11, Gradle 6.8.3, AGP 4.1.2, Android SDK 29, Java 8 language level, minSdk 21. These existing tool versions were selected to isolate the extraction, not as a recommendation for a new toolchain.
+Verified environment: JDK 11, Gradle 6.8.3, AGP 4.1.2, Android SDK 29, Java 8 language level, minSdk 17. These existing tool versions were selected to isolate the extraction, not as a recommendation for a new toolchain.
 
 Configure `ANDROID_HOME` or `sdk.dir` in a local `local.properties` and install SDK Platform 29. Set a compatible Gradle JDK in Android Studio; recent Studio versions may flag the older AGP. The initial Wrapper and dependency downloads require network access.
 
@@ -287,7 +293,7 @@ The sample displays message, immediate Runnable, delayed Runnable, and removal o
 
 ## Verification and current limitations
 
-Completed: AAR build, direct-AAR Debug consumer build, R8 Release consumer build, new-package checks in the AAR and Debug APK, and verification that only package/import lines differ from the extracted four classes with no additional reflection lookups.
+Completed: AAR build, direct-AAR Debug consumer build, R8 Release consumer build, new-package checks in the AAR and Debug APK, and verification that the extraction added no reflection lookups.
 
 The N-to-one native MessageQueue structure can be verified directly in the code. Runtime acceptance work includes before/after device FD measurements, throughput/latency, concurrency stress, leak checks, and system compatibility. Measure exact FD savings on the target Android implementation.
 
