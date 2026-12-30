@@ -23,7 +23,7 @@ LiteHandler separates scheduling from execution. **One shared thread waits for m
 
 For N workers, LiteHandler saves **N−1 native queues** at the cost of one extra thread and a Java queue per worker.
 
-**20 workers used 57 fewer FDs on an Android 5.0.2 emulator.** Starting 20 `HandlerThread` instances added 61 FDs. Starting 20 `ShareHandlerThread` instances added 4, including the shared scheduler. All five runs per implementation gave the same result. [FD measurements](#fd-measurements)
+**With 20 workers on Android 11 and 15 emulators, LiteHandler cut the FD increase from 40 to 2, saving 38 FDs (95%).** On Android 5.0.2, it saved 57 FDs. All counts include the shared scheduler where applicable. [FD measurements](#fd-measurements)
 
 ## Quick start
 
@@ -156,20 +156,20 @@ Previous checks recorded AAR assembly, a sample Debug build consuming the AAR, a
 
 ### FD measurements
 
-We ran each implementation five times on the same Android 5.0.2 emulator (API 21, arm64-v8a), alternating which implementation ran first. Each run used a fresh `app_process` and the same probe compiled with the library source.
+Each cell shows the process FD count before and after starting 20 workers, with the increase in parentheses. Savings compare the increases within each Android version.
 
-| Process FD count | 20 HandlerThread | 20 ShareHandlerThread |
-| --- | ---: | ---: |
-| Before worker creation | 14 | 14 |
-| With all workers running | 75 | 18 |
-| **Increase** | **+61** | **+4** |
-| ↳ eventpoll | +20 | +1 |
-| ↳ Pipe endpoints | +40 | +2 |
-| ↳ Sockets | +1 | +1 |
+| Android emulator | 20 HandlerThread | 20 ShareHandlerThread | FDs saved |
+| --- | ---: | ---: | ---: |
+| 15 (API 35) | 49 → 89 (+40) | 49 → 51 (+2) | **38** |
+| 11 (API 30) | 31 → 71 (+40) | 31 → 33 (+2) | **38** |
+| 5.0.2 (API 21) | 14 → 75 (+61) | 14 → 18 (+4) | **57** |
+
+- **Android 11 and 15.** Each native queue added one `eventpoll` and one `eventfd`. Sharing one queue eliminated 19 of each, saving 38 FDs.
+- **Android 5.0.2.** Each native queue added one `eventpoll` and two pipe endpoints. Sharing one queue saved 19 × 3 = 57 FDs. Both implementations also opened one socket.
+
+We ran five paired trials on each ARM64 emulator, alternating which implementation ran first. Every run used a fresh `app_process` and the same probe compiled with the library source. All five trials agreed on each image. The 95% reduction applies to FDs added by worker startup. Process baselines vary by image.
 
 The probe read `/proc/self/fd` before starting any workers, then posted one callback per worker. It sampled again 300 ms after all 20 callbacks had run and verified that every worker was alive. It counted only entries whose symlink targets could still be read, excluding the temporary directory descriptor used for enumeration.
-
-The 57-FD difference came from 19 fewer eventpoll descriptors and 38 fewer pipe endpoints. Both processes gained one socket. Android builds can use different wake-up mechanisms, so repeat the comparison on your target devices.
 
 ## Package and reflection
 
