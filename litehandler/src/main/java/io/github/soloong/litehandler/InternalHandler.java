@@ -11,7 +11,27 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 
 public class InternalHandler extends Handler {
-    private SimpleCallback callback;
+    private final SimpleCallback callback;
+    private volatile LightHandler target;
+
+    void bind(LightHandler target) {
+        this.target = target;
+    }
+
+    LightHandler getLightHandler() {
+        return target;
+    }
+
+    @Override
+    public boolean sendMessageAtTime(Message msg, long uptimeMillis) {
+        LightHandler handler = target;
+        if (handler == null) {
+            return super.sendMessageAtTime(msg, uptimeMillis);
+        }
+        synchronized (handler.worker.queueLock) {
+            return !handler.isClosed() && super.sendMessageAtTime(msg, uptimeMillis);
+        }
+    }
 
     public InternalHandler(Looper looper, SimpleCallback callback) {
         this(looper, callback, false);

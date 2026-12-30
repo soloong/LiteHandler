@@ -1,22 +1,14 @@
 package io.github.soloong.litehandler;
 
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Message;
 import android.os.Process;
-import android.os.SystemClock;
 
-import android.text.TextUtils;
 
-import java.lang.ref.WeakReference;
 import java.lang.reflect.Constructor;
 import java.util.AbstractQueue;
-import java.util.Iterator;
-import java.util.Map;
-import java.util.WeakHashMap;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.LinkedTransferQueue;
 
@@ -26,20 +18,16 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
     static {
         realThreadHandler.start();
     }
-    private final Map<String, WeakReference<LightHandler>> lightHandlerMaps = new ConcurrentHashMap<String, WeakReference<LightHandler>>();
-    // 防止消息执行之前 LightHandler 被提前回收
-    private final WeakHashMap<Handler, LightHandler> recycleMonitor = new WeakHashMap<>();
     private final String threadName;
-    Thread thread = null;
-    private volatile boolean isQuited = false;
-    private volatile boolean isStarted = false;
+    Thread thread;
+    private volatile boolean isStarted;
 
     private static final int MSG_QUIT = Integer.MAX_VALUE;
-    private AbstractQueue<Message> queue = null;
-    //带名称的锁
-    private final Object nameLock = "queueLock";
+    final Object queueLock = new Object();
+    private AbstractQueue<Message> queue;
+    // Guarded by queueLock.
+    private boolean stopping;
     private int tid;
-    private volatile boolean isPrepared = false;
 
     public ShareHandlerThread(String name) {
         this.threadName = "ShareThread#" + name;
@@ -49,25 +37,19 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
     }
 
     public void start() {
-        if (isStarted) {
-            throw new IllegalThreadStateException();
-        }
-        if (this.queue == null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                this.queue = new LinkedTransferQueue<>();
-            } else {
-                this.queue = new LinkedBlockingQueue<>();
+        synchronized (queueLock) {
+            if (isStarted) {
+                throw new IllegalThreadStateException();
             }
-        }
-        try {
-            thread = new Thread(this, this.threadName);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                queue = new LinkedTransferQueue<>();
+            } else {
+                queue = new LinkedBlockingQueue<>();
+            }
+            thread = new Thread(this, threadName);
             thread.start();
             isStarted = true;
-        } catch (Throwable e) {
-            e.printStackTrace();
-            throw new RuntimeException(e);
         }
-
     }
 
     public LightHandler createHandlerFromClass(Class<? extends LightHandler> KlassLightHandler) {
@@ -78,7 +60,7 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
         try {
             Constructor<? extends LightHandler> constructor = KlassLightHandler.getDeclaredConstructor(Handler.class, Handler.Callback.class, ShareHandlerThread.class, String.class);
             Handler handler = new InternalHandler(realThreadHandler.getLooper(), this);
-            return constructor.newInstance(handler, callback, this, generateHandlerName());
+            return constructor.newInstance(handler, callback, this, threadName);
         } catch (NoSuchMethodException e) {
             e.printStackTrace();
         } catch (Throwable e) {
@@ -95,7 +77,7 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
             return null;
         }
         ShareHandlerThread shareHandlerThread = (ShareHandlerThread) looper;
-        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), shareHandlerThread), callback, shareHandlerThread, shareHandlerThread.generateHandlerName());
+        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), shareHandlerThread), callback, shareHandlerThread, shareHandlerThread.threadName);
         return lightHandler;
     }
 
@@ -104,12 +86,8 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
     }
 
     public LightHandler createHandler(Handler.Callback callback) {
-        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), this), callback, this, generateHandlerName());
+        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), this), callback, this, threadName);
         return lightHandler;
-    }
-
-    private String generateHandlerName() {
-        return threadName + "#" + SystemClock.uptimeMillis();
     }
 
     public LightHandler createAsyncHandler() {
@@ -117,172 +95,176 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
     }
 
     public LightHandler createAsyncHandler(Handler.Callback callback) {
-        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), this, true), callback, this, generateHandlerName());
+        LightHandler lightHandler = new LightHandler(new InternalHandler(realThreadHandler.getLooper(), this, true), callback, this, threadName);
         return lightHandler;
     }
 
     @Override
     public void run() {
-        isPrepared = true;
         onPrepare();
         tid = Process.myTid();
-        while (!isQuited) {
-            Message msg = takeMessage();
-            if (msg == null) {
-                continue;
-            }
-            if (msg.what == MSG_QUIT) {
-                isQuited = true;
-                msg.recycle();
-                break;
-            }
-            doHandleMessage(msg);
-            msg.recycle();
-        }
-        onEnd();
-    }
-
-    private Message takeMessage() {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && (queue instanceof LinkedTransferQueue)) {
-                return ((LinkedTransferQueue<Message>) queue).take();
-            } else if (queue instanceof LinkedBlockingQueue) {
-                return ((LinkedBlockingQueue<Message>) queue).take();
+            while (true) {
+                Message message = takeMessage();
+                try {
+                    if (message.what == MSG_QUIT) {
+                        return;
+                    }
+                    LightHandler target;
+                    synchronized (queueLock) {
+                        target = getTarget(message);
+                        if (target == null || target.isClosed()) {
+                            continue;
+                        }
+                    }
+                    target.dispatchMessage(message);
+                } finally {
+                    synchronized (queueLock) {
+                        message.recycle();
+                    }
+                }
             }
-        } catch (Throwable e) {
-            e.printStackTrace();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            synchronized (queueLock) {
+                stopping = true;
+                clearQueue();
+            }
+            onEnd();
         }
-        return null;
     }
 
-    private void doHandleMessage(Message msg) {
-        LightHandler lightHandler = getTarget(msg);
-        if (lightHandler == null) {
-            return;
+    private Message takeMessage() throws InterruptedException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            return ((LinkedTransferQueue<Message>) queue).take();
         }
-        lightHandler.dispatchMessage(msg);
+        return ((LinkedBlockingQueue<Message>) queue).take();
     }
 
     @Override
     public void dispatchMessage(Message msg) {
-        Message copyMessage = Message.obtain(msg);
-        queue.offer(copyMessage);
-        //这里返回true，不要和共享looper关联
-    }
-
-    public void addLightHandler(String handlerName, LightHandler lightHandler) {
-        lightHandlerMaps.put(handlerName, new WeakReference<>(lightHandler));
-    }
-
-    //不安全退出
-    public void quit() {
-        Message message = Message.obtain();
-        message.what = MSG_QUIT;
-        synchronized (nameLock) {
-            queue.clear();
-            queue.offer(message);
+        synchronized (queueLock) {
+            LightHandler target = getTarget(msg);
+            if (queue == null || stopping || target == null || target.isClosed()) {
+                return;
+            }
+            Message copy = Message.obtain(msg);
+            copy.setTarget(msg.getTarget());
+            queue.offer(copy);
         }
     }
 
-    //安全退出
+    public void quit() {
+        requestQuit(false);
+    }
+
     public void quitSafely() {
-        Message message = Message.obtain();
-        message.what = MSG_QUIT;
-        synchronized (nameLock) {
-            queue.offer(message);
+        requestQuit(true);
+    }
+
+    private void requestQuit(boolean drain) {
+        synchronized (queueLock) {
+            if (queue == null || stopping) {
+                return;
+            }
+            stopping = true;
+            if (!drain) {
+                clearQueue();
+            }
+            Message marker = Message.obtain();
+            marker.what = MSG_QUIT;
+            queue.offer(marker);
+        }
+    }
+
+    private void clearQueue() {
+        Message message;
+        while ((message = queue.poll()) != null) {
+            message.recycle();
         }
     }
 
     public LightHandler getTarget(Message msg) {
-        Bundle data = msg.peekData();
-        if (data == null) {
-            return null;
-        }
-        if (data.isEmpty()) {
-            return null;
-        }
-        String keyName = (String) data.get(LightHandler.KEY);
-        if (TextUtils.isEmpty(keyName)) {
-            return null;
-        }
-        WeakReference<LightHandler> reference = lightHandlerMaps.get(keyName);
-        if (reference == null) {
-            return null;
-        }
-        return reference.get();
-    }
-
-    //判断是否有消息
-    public boolean hasMessage(LightHandler lightHandler, int what, Object object) {
-        synchronized (nameLock) {
-            Iterator<Message> iterator = queue.iterator();
-            while (iterator.hasNext()) {
-                Message next = iterator.next();
-                if (next.what != what || next.obj != object) {
-                    continue;
-                }
-                LightHandler target = getTarget(next);
-                if (target != lightHandler) {
-                    continue;
-                }
-                return true;
+        Handler target = msg.getTarget();
+        if (target instanceof InternalHandler) {
+            LightHandler handler = ((InternalHandler) target).getLightHandler();
+            if (handler != null && handler.worker == this) {
+                return handler;
             }
         }
-        return false;
+        return null;
     }
 
-    //移除消息
-    public void removeCallbacksAndMessages(LightHandler lightHandler, Object token) {
-        synchronized (nameLock) {
-            Iterator<Message> iterator = queue.iterator();
-            while (iterator.hasNext()) {
-                Message next = iterator.next();
-                if ((next.obj == token || token == null) && getTarget(next) == lightHandler) {
-                    iterator.remove();
-                }
+    public boolean hasMessage(LightHandler handler, int what, Object object) {
+        synchronized (queueLock) {
+            if (queue == null) {
+                return false;
             }
-        }
-    }
-
-    // 移除消息
-    public void removeMessages(LightHandler lightHandler, int what, Object object) {
-        synchronized (nameLock) {
-            Iterator<Message> iterator = queue.iterator();
-            while (iterator.hasNext()) {
-                Message next = iterator.next();
-                if (next.what == what && (next.obj == object || object == null) && getTarget(next) == lightHandler) {
-                    iterator.remove();
-                }
-            }
-        }
-    }
-
-    //删除callback，要删除的callback无需做保护， == 比较的是hashcode
-    public void removeCallbacks(LightHandler lightHandler, Runnable callback, Object token) {
-
-        synchronized (nameLock) {
-            Iterator<Message> iterator = queue.iterator();
-            while (iterator.hasNext()) {
-                Message next = iterator.next();
-                if (next.getCallback() == callback && (next.obj == token || token == null) && getTarget(next) == lightHandler) {
-                    iterator.remove();
-                }
-            }
-        }
-    }
-
-    //查询callback
-    public boolean hasCallback(LightHandler lightHandler, Runnable callback, Object o) {
-        synchronized (nameLock) {
-            Iterator<Message> iterator = queue.iterator();
-            while (iterator.hasNext()) {
-                Message next = iterator.next();
-                if (next.getCallback() == callback && (next.obj == o || o == null) && getTarget(next) == lightHandler) {
+            for (Message message : queue) {
+                if (message.what == what && message.obj == object && getTarget(message) == handler) {
                     return true;
                 }
             }
+            return false;
         }
-        return false;
+    }
+
+    public void removeCallbacksAndMessages(LightHandler handler, Object token) {
+        synchronized (queueLock) {
+            if (queue == null) {
+                return;
+            }
+            for (Message message : queue) {
+                if ((token == null || message.obj == token) && getTarget(message) == handler
+                        && queue.remove(message)) {
+                    message.recycle();
+                }
+            }
+        }
+    }
+
+    public void removeMessages(LightHandler handler, int what, Object object) {
+        synchronized (queueLock) {
+            if (queue == null) {
+                return;
+            }
+            for (Message message : queue) {
+                if (message.what == what && (object == null || message.obj == object)
+                        && getTarget(message) == handler && queue.remove(message)) {
+                    message.recycle();
+                }
+            }
+        }
+    }
+
+    public void removeCallbacks(LightHandler handler, Runnable callback, Object token) {
+        synchronized (queueLock) {
+            if (queue == null) {
+                return;
+            }
+            for (Message message : queue) {
+                if (message.getCallback() == callback && (token == null || message.obj == token)
+                        && getTarget(message) == handler && queue.remove(message)) {
+                    message.recycle();
+                }
+            }
+        }
+    }
+
+    public boolean hasCallback(LightHandler handler, Runnable callback, Object token) {
+        synchronized (queueLock) {
+            if (queue == null) {
+                return false;
+            }
+            for (Message message : queue) {
+                if (message.getCallback() == callback && (token == null || message.obj == token)
+                        && getTarget(message) == handler) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     public int getTid() {
@@ -295,15 +277,6 @@ public class ShareHandlerThread extends LightLooper implements Runnable, Interna
 
     public Thread getThread() {
         return thread;
-    }
-
-    //移除LightHandler
-    public void removeLightHandler(String key) {
-        lightHandlerMaps.remove(key);
-    }
-
-    public void addMonitor(Handler handler, LightHandler lightHandler) {
-        recycleMonitor.put(handler, lightHandler);
     }
 
     @Override

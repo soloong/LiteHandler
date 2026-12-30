@@ -60,7 +60,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         closed = true;
-        if (handler != null) handler.removeCallbacksAndMessages(null);
+        if (handler != null) handler.close();
         if (worker != null) worker.quitSafely();
         super.onDestroy();
     }

@@ -1,7 +1,6 @@
 package io.github.soloong.litehandler;
 
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.os.MessageQueue;
@@ -14,49 +13,57 @@ public class LightHandler {
 
     private final Handler handler;
     private final Handler.Callback callback;
-    private final String handlerName;
-    final static String KEY = "android.os.lightHandler.handlerName";
-
-    private ShareHandlerThread fakeLooper;
+    final ShareHandlerThread worker;
+    // Guarded by worker.queueLock.
+    private boolean closed;
     private Field mMessageQueueField;
     private Method hasMessagesMethod;
 
     public LightHandler(Handler handler, Handler.Callback callback, ShareHandlerThread fakeLooper, String name) {
         this.handler = handler;
         this.callback = callback;
-        this.fakeLooper = fakeLooper;
-        this.handlerName = name;
-        fakeLooper.addLightHandler(handlerName, this);
-        fakeLooper.addMonitor(handler, this);
+        this.worker = fakeLooper;
+        if (handler instanceof InternalHandler) {
+            ((InternalHandler) handler).bind(this);
+        }
+    }
+
+    /**
+     * Rejects further submissions and removes this handler's pending work from both queues.
+     * A callback already admitted for execution can finish.
+     */
+    public final void close() {
+        synchronized (worker.queueLock) {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            removeCallbacksAndMessages(null);
+        }
+    }
+
+    boolean isClosed() {
+        return closed;
     }
 
     public final boolean sendMessage(Message msg) {
-        attachLightHandler(msg);
-        return this.handler.sendMessage(msg);
-    }
-
-    private void attachLightHandler(Message msg) {
-
-        Bundle data = msg.peekData();
-        if (data == null) {
-            data = new Bundle(1);
-        }
-        data.putString(KEY, handlerName);
-        msg.setData(data);
-
+        return enqueueAtTime(msg, SystemClock.uptimeMillis());
     }
 
     public final boolean sendMessageDelayed(Message msg, long delayMillis) {
-        if (delayMillis < 0) {
-            delayMillis = 0;
-        }
-        attachLightHandler(msg);
-        return this.handler.sendMessageAtTime(msg, SystemClock.uptimeMillis() + delayMillis);
+        return enqueueAtTime(msg, SystemClock.uptimeMillis() + Math.max(0, delayMillis));
     }
 
     public final boolean sendMessageAtFrontOfQueue(Message msg) {
-        attachLightHandler(msg);
-        return this.handler.sendMessageAtFrontOfQueue(msg);
+        synchronized (worker.queueLock) {
+            return !closed && handler.sendMessageAtFrontOfQueue(msg);
+        }
+    }
+
+    private boolean enqueueAtTime(Message msg, long uptimeMillis) {
+        synchronized (worker.queueLock) {
+            return !closed && handler.sendMessageAtTime(msg, uptimeMillis);
+        }
     }
 
     public final boolean sendEmptyMessage(int what) {
@@ -71,46 +78,34 @@ public class LightHandler {
 
     public final boolean sendEmptyMessageAtTime(int what, long uptimeMillis) {
         Message msg = Message.obtain();
-        attachLightHandler(msg);
         msg.what = what;
-        return this.handler.sendMessageAtTime(msg, uptimeMillis);
+        return enqueueAtTime(msg, uptimeMillis);
     }
 
     public boolean sendMessageAtTime(Message msg, long uptimeMillis) {
-        attachLightHandler(msg);
-        return this.handler.sendMessageAtTime(msg, uptimeMillis);
+        return enqueueAtTime(msg, uptimeMillis);
     }
 
     // obtain方法
 
     public final Message obtainMessage() {
-        Message msg = Message.obtain(this.handler);
-        attachLightHandler(msg);
-        return msg;
+        return Message.obtain(this.handler);
     }
 
     public final Message obtainMessage(int what) {
-        Message msg = Message.obtain(this.handler, what);
-        attachLightHandler(msg);
-        return msg;
+        return Message.obtain(this.handler, what);
     }
 
     public final Message obtainMessage(int what, Object obj) {
-        Message msg = Message.obtain(this.handler, what, obj);
-        attachLightHandler(msg);
-        return msg;
+        return Message.obtain(this.handler, what, obj);
     }
 
     public final Message obtainMessage(int what, int arg1, int arg2) {
-        Message msg = Message.obtain(this.handler, what, arg1, arg2);
-        attachLightHandler(msg);
-        return msg;
+        return Message.obtain(this.handler, what, arg1, arg2);
     }
 
     public final Message obtainMessage(int what, int arg1, int arg2, Object obj) {
-        Message msg = Message.obtain(this.handler, what, arg1, arg2, obj);
-        attachLightHandler(msg);
-        return msg;
+        return Message.obtain(this.handler, what, arg1, arg2, obj);
     }
 
     //runable方法
@@ -168,13 +163,13 @@ public class LightHandler {
      */
     public final void removeMessages(int what, Object object) {
         this.handler.removeMessages(what, object);
-        this.fakeLooper.removeMessages(this, what, object);
+        worker.removeMessages(this, what, object);
     }
 
 
     public final void removeCallbacksAndMessages(Object token) {
         this.handler.removeCallbacksAndMessages(token);
-        this.fakeLooper.removeCallbacksAndMessages(this, token);
+        worker.removeCallbacksAndMessages(this, token);
     }
 
     public final boolean hasMessages(int what) {
@@ -182,11 +177,11 @@ public class LightHandler {
     }
 
     public final boolean hasMessages(int what, Object object) {
-        return this.handler.hasMessages(what, object) || fakeLooper.hasMessage(this, what, object);
+        return this.handler.hasMessages(what, object) || worker.hasMessage(this, what, object);
     }
 
     public final boolean hasCallbacks(Runnable r) {
-        if (this.fakeLooper.hasCallback(this, r, null)) {
+        if (worker.hasCallback(this, r, null)) {
             return true;
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -231,11 +226,11 @@ public class LightHandler {
 
     public final void removeCallbacks(Runnable r, Object token) {
         this.handler.removeCallbacks(r, token);
-        this.fakeLooper.removeCallbacks(this, r, token);
+        worker.removeCallbacks(this, r, token);
     }
 
     public LightLooper getLooper() {
-        return fakeLooper;
+        return worker;
     }
 
     public void dispatchMessage(Message msg) {
@@ -266,10 +261,5 @@ public class LightHandler {
 
     public Handler.Callback getCallback() {
         return callback;
-    }
-    @Override
-    protected void finalize() throws Throwable {
-        fakeLooper.removeLightHandler(this.handlerName);
-        super.finalize();
     }
 }
