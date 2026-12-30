@@ -75,6 +75,20 @@ scoring.quitSafely();
 
 The sample built from this checkout calls `close()` when its Activity is destroyed. Its labels are in Chinese. The four buttons send `what=100`, post an immediate Runnable, schedule a three-second Runnable after requesting removal of the previous one, and cancel that delayed Runnable. The screen logs what happened and shows the execution thread. [Sample button handlers](sample/src/main/java/io/github/soloong/litehandler/sample/MainActivity.java#L37-L50)
 
+## LiteFD diagnostics
+
+On Android 5.0+ (API 21+), use the same AAR to compare process FDs and live HandlerThreads. Call the snapshot API off the UI thread.
+
+```java
+import io.github.soloong.litehandler.LiteFD;
+
+LiteFD.Snapshot before = LiteFD.snapshot();
+// Run the scenario and wait for teardown.
+LiteFD.Diff diff = LiteFD.diff(before, LiteFD.snapshot());
+```
+
+After teardown, wait for expected shutdowns before taking the second snapshot. Inspect `diff.opened`, `diff.closed`, `diff.byType` and `diff.candidates`. Each new live HandlerThread has a current stack. Use `LiteFD.newHandlerThread(name)` in place of the constructor to capture its creation stack too, then call `start()` as usual. A new live thread is a lead, not proof of FD ownership. Reuse of an FD number with an identical target is invisible between snapshots. Tap LiteFD in the sample to compare a stopped worker with one deliberately kept alive for 500 ms. The demo cleans up both.
+
 ## How it works
 
 ```mermaid

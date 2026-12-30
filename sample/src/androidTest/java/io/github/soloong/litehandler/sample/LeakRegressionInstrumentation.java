@@ -3,6 +3,7 @@ package io.github.soloong.litehandler.sample;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.SystemClock;
@@ -17,6 +18,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import io.github.soloong.litehandler.LightHandler;
+import io.github.soloong.litehandler.LiteFD;
 import io.github.soloong.litehandler.ShareHandlerThread;
 
 /** Runs against the sample's actual AAR on an Android device or emulator. */
@@ -40,7 +42,10 @@ public final class LeakRegressionInstrumentation extends Instrumentation {
             result.putString("delayed_delivery", "PASS");
             closedPagesAreCollected();
             result.putString("closed_activity_collection", "PASS");
-            result.putString("stream", "\nBoth LiteHandler leak regressions passed.\n");
+            if (Build.VERSION.SDK_INT >= 21) {
+                result.putString("litefd", verifyFdDemo());
+            }
+            result.putString("stream", "\nLiteHandler regressions passed.\n");
             finish(Activity.RESULT_OK, result);
         } catch (Throwable failure) {
             StringWriter trace = new StringWriter();
@@ -48,6 +53,28 @@ public final class LeakRegressionInstrumentation extends Instrumentation {
             result.putString("stream", "\n" + trace);
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private static String verifyFdDemo() throws java.io.IOException {
+        FdDemo demo = new FdDemo();
+        LiteFD.Diff started = LiteFD.diff(demo.baseline, demo.running);
+        LiteFD.Diff leaked = LiteFD.diff(demo.baseline, demo.afterExit);
+        LiteFD.Diff released = LiteFD.diff(demo.afterExit, demo.cleaned);
+        LiteFD.Diff end = LiteFD.diff(demo.baseline, demo.cleaned);
+        check(started.candidates.containsKey(demo.normalId), "Missed plain HandlerThread");
+        check(started.candidates.containsKey(demo.retainedId), "Missed tracked HandlerThread");
+        check(!leaked.candidates.containsKey(demo.normalId), "Reported stopped thread");
+        LiteFD.ThreadInfo candidate = leaked.candidates.get(demo.retainedId);
+        check(candidate != null && candidate.name.equals("Demo-Retained"), "Missing retained thread");
+        check(!candidate.creationStack.isEmpty()
+                && candidate.creationStack.get(0).getClassName().equals(FdDemo.class.getName()),
+                "Missing creation site");
+        check(Integer.valueOf(2).equals(started.byType.get("eventpoll")), "Expected two new epoll FDs");
+        check(Integer.valueOf(1).equals(leaked.byType.get("eventpoll")), "Expected one remaining epoll FD");
+        check(Integer.valueOf(-1).equals(released.byType.get("eventpoll")), "Missed closed epoll FD");
+        check(!end.byType.containsKey("eventpoll") && !end.candidates.containsKey(demo.retainedId),
+                "Demo left a worker or epoll FD behind");
+        return "PASS\n" + demo.report();
     }
 
     private void delayedWorkKeepsHandlerAlive() throws InterruptedException {

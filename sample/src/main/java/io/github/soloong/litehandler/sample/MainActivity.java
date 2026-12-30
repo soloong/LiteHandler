@@ -1,6 +1,8 @@
 package io.github.soloong.litehandler.sample;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.widget.Button;
@@ -48,9 +50,38 @@ public final class MainActivity extends Activity {
             log("已安排延时任务，uptime=" + SystemClock.uptimeMillis());
         });
         addButton(content, "取消延时任务", () -> { handler.removeCallbacks(delayed); log("已请求取消延时任务"); });
+        if (Build.VERSION.SDK_INT >= 21) {
+            Button probe = new Button(this);
+            probe.setText("LiteFD · 模拟线程泄漏并清理");
+            probe.setOnClickListener(view -> {
+                probe.setEnabled(false);
+                output.setText("正在对比两个 HandlerThread 的退出情况…");
+                handler.post(() -> {
+                    try {
+                        showReport(probe, new FdDemo().report());
+                    } catch (Exception failure) {
+                        showReport(probe, "LiteFD 采样失败 " + failure);
+                    }
+                });
+            });
+            content.addView(probe);
+        }
         content.addView(output);
         log("AAR 已接入，启动业务执行线程");
     }
+    private void showReport(Button probe, String report) {
+        runOnUiThread(() -> {
+            if (closed) return;
+            output.setText("LiteFD 采样结束");
+            new AlertDialog.Builder(this)
+                    .setTitle("LiteFD 诊断报告")
+                    .setMessage(report)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            probe.setEnabled(true);
+        });
+    }
+
     private void addButton(LinearLayout parent, String text, Runnable action) {
         Button button = new Button(this); button.setText(text);
         button.setOnClickListener(view -> action.run()); parent.addView(button);

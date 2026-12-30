@@ -75,6 +75,20 @@ scoring.quitSafely();
 
 从当前源码构建的示例会在 Activity 销毁时调用 `close()`。界面有四个按钮，分别发送 `what=100`、立即提交 Runnable、请求移除上一次延时任务后重新安排三秒延时，以及取消延时任务。界面会显示操作结果和任务执行线程。[示例按钮代码](sample/src/main/java/io/github/soloong/litehandler/sample/MainActivity.java#L37-L50)
 
+## LiteFD 诊断
+
+Android 5.0（API 21）及以上可直接用同一个 AAR 对比进程 FD 和存活的 HandlerThread。请在后台线程采样。
+
+```java
+import io.github.soloong.litehandler.LiteFD;
+
+LiteFD.Snapshot before = LiteFD.snapshot();
+// Run the scenario and wait for teardown.
+LiteFD.Diff diff = LiteFD.diff(before, LiteFD.snapshot());
+```
+
+场景结束后，给线程留出正常退出时间，再采集第二份快照。`diff.opened` 和 `diff.closed` 给出新增和消失的 FD 及目标，`diff.byType` 给出分类净变化。`diff.candidates` 列出新增且仍存活的 HandlerThread 和当前堆栈。用 `LiteFD.newHandlerThread(name)` 创建线程，再照常调用 `start()`，还能记录创建栈。候选线程仅供排查，快照无法确定 FD 归属，也无法识别编号和目标都相同的 FD 复用。在示例中点击 LiteFD 按钮，即可对比正常退出和多存活 500 毫秒的线程。演示结束后会清理两个线程。
+
 ## 工作原理
 
 ```mermaid
