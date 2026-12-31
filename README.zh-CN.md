@@ -1,6 +1,6 @@
 # LiteHandler
 
-简体中文 · [English](README.md) · [MIT 许可证](LICENSE)
+简体中文 · [English](README.md) · [MIT 许可证](LICENSE) · [Maven Central · 0.2.0](https://central.sonatype.com/artifact/io.github.soloong/litehandler/0.2.0)
 
 **让每个业务模块保留独立的串行执行线程，共用一套原生消息队列，减少文件描述符（FD）开销。**
 
@@ -29,9 +29,32 @@ LiteHandler 把消息调度和业务执行分开。**一条共享线程负责等
 
 可以先从一组由应用自行管理、需要各自串行执行的 `HandlerThread` 开始。排查 FD 压力时，如果发现原生消息队列占用了较多 FD，这组线程就值得优先评估。
 
-### 引入 AAR
+### Maven Central
 
-要使用直接引用路由和 `LightHandler.close()`，请[从当前源码构建 AAR](#构建)。把 `litehandler-release.aar` 放入应用模块的 `libs/` 目录，并在 `build.gradle` 中添加以下依赖。[v0.1.0 下载页](https://github.com/soloong/LiteHandler/releases/tag/v0.1.0) 提供的是这次改动之前的版本。
+LiteHandler 0.2.0 支持 API 17 起的设备，包含 `LightHandler.close()` 和 LiteFD 诊断工具。LiteFD 需要 API 21 或更高版本。
+
+确认 `settings.gradle.kts` 的依赖仓库包含 `google()` 和 `mavenCentral()`，再将依赖添加到应用模块。
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation("io.github.soloong:litehandler:0.2.0")
+}
+```
+
+### 可选方式：本地 AAR
+
+如需离线接入，请[构建 AAR](#构建)，把 `litehandler-release.aar` 放到 `app/libs/`，用下面的依赖替换 Maven Central 依赖。
 
 ```groovy
 dependencies {

@@ -1,6 +1,6 @@
 # LiteHandler
 
-English · [简体中文](README.zh-CN.md) · [MIT License](LICENSE)
+English · [简体中文](README.zh-CN.md) · [MIT License](LICENSE) · [Maven Central · 0.2.0](https://central.sonatype.com/artifact/io.github.soloong/litehandler/0.2.0)
 
 **Keep a dedicated thread for each Android worker while sharing one native message queue to reduce file descriptor (FD) overhead.**
 
@@ -29,9 +29,32 @@ For N workers, LiteHandler saves **N−1 native queues** at the cost of one extr
 
 Start with a group of app-owned `HandlerThread` instances that need independent serial execution, especially if profiling points to queue-related FD pressure.
 
-### Add the AAR
+### Maven Central
 
-[Build the current AAR](#build) for direct routing and `LightHandler.close()`. Copy `litehandler-release.aar` into your app module’s `libs/` directory and add this dependency to `build.gradle`. The [v0.1.0 downloads](https://github.com/soloong/LiteHandler/releases/tag/v0.1.0) predate these changes.
+LiteHandler 0.2.0 supports API 17+ and includes `LightHandler.close()` and LiteFD diagnostics. LiteFD requires API 21+.
+
+Check that `settings.gradle.kts` includes both repositories, then add the dependency to your app module.
+
+```kotlin
+// settings.gradle.kts
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+```
+
+```kotlin
+// app/build.gradle.kts
+dependencies {
+    implementation("io.github.soloong:litehandler:0.2.0")
+}
+```
+
+### Local AAR alternative
+
+For offline use, [build the AAR](#build), copy `litehandler-release.aar` to `app/libs/` and replace the Maven dependency with the following.
 
 ```groovy
 dependencies {
